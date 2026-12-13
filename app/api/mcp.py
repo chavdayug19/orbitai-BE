@@ -44,6 +44,15 @@ class ToolPatch(BaseModel):
     requires_approval: bool | None = None
 
 
+class BulkToolPatch(BaseModel):
+    enabled: bool | None = None
+    requires_approval: bool | None = None
+
+
+class ImportIn(BaseModel):
+    config: dict
+
+
 class ExecIn(BaseModel):
     arguments: dict = {}
 
@@ -107,13 +116,45 @@ async def list_servers(ws: str = Depends(current_workspace)):
 
 @router.post("/servers", status_code=201)
 async def create_server(b: ServerIn, ws: str = Depends(current_workspace)):
-    _validate(b.transport, b.url, b.command, b.args)
-    d = doc(workspace_id=ws, name=b.name, description=b.description, transport=b.transport, url=b.url,
+    url = b.url.strip() if b.url else None
+    _validate(b.transport, url, b.command, b.args)
+    d = doc(workspace_id=ws, name=b.name.strip(), description=b.description, transport=b.transport, url=url,
             command=b.command, args=b.args, headers_enc=_enc_headers(b.bearer_token, b.headers),
             enabled=True, timeout_s=b.timeout_s, status="disconnected", last_error=None,
             last_connected_at=None, mode_only=b.mode_only)
     await col("mcp_servers").insert_one(d)
     return out(_ns(d))
+
+
+@router.post("/import", status_code=201)
+async def import_servers(b: ImportIn, ws: str = Depends(current_workspace)):
+    """Import standard mcpServers JSON (Cursor / Claude / Antigravity format) for remote MCP servers."""
+    raw = b.config.get("mcpServers") or b.config.get("servers") or b.config
+    if not isinstance(raw, dict) or not raw:
+        raise HTTPException(422, "Provide JSON with an 'mcpServers' object.")
+    created, skipped = [], []
+    for name, entry in raw.items():
+        if not isinstance(entry, dict):
+            continue
+        url = (entry.get("url") or entry.get("serverUrl") or "").strip()
+        if not url:
+            skipped.append({"name": str(name), "reason": "No remote url/serverUrl (local stdio commands are not imported)."})
+            continue
+        t_raw = str(entry.get("transport") or entry.get("type") or "auto").lower()
+        transport = "sse" if t_raw == "sse" else ("streamable_http" if t_raw in ("http", "streamable_http", "streamable-http") else "auto")
+        hdrs = entry.get("headers") if isinstance(entry.get("headers"), dict) else {}
+        try:
+            _validate(transport, url, None, [])
+        except HTTPException as e:
+            skipped.append({"name": str(name), "reason": e.detail})
+            continue
+        d = doc(workspace_id=ws, name=str(name)[:80], description=entry.get("description"), transport=transport, url=url,
+                command=None, args=[], headers_enc=_enc_headers(None, hdrs),
+                enabled=True, timeout_s=int(entry.get("timeout_s") or 60), status="disconnected",
+                last_error=None, last_connected_at=None, mode_only=False)
+        await col("mcp_servers").insert_one(d)
+        created.append(out(_ns(d)))
+    return {"created": created, "skipped": skipped}
 
 
 @router.patch("/servers/{sid}")
@@ -210,6 +251,19 @@ async def list_tools(sid: str, ws: str = Depends(current_workspace)):
     rows = await col("mcp_tools").find({"server_id": sid, "workspace_id": ws}).sort("name", 1).to_list(None)
     return [{"id": t["_id"], "name": t["name"], "description": t.get("description"), "input_schema": t.get("input_schema") or {},
              "enabled": t.get("enabled", False), "requires_approval": t.get("requires_approval", True)} for t in rows]
+
+
+@router.post("/servers/{sid}/tools/bulk")
+async def bulk_patch_tools(sid: str, b: BulkToolPatch, ws: str = Depends(current_workspace)):
+    await _srv(ws, sid)
+    upd = b.model_dump(exclude_none=True)
+    if not upd:
+        return {"updated": 0}
+    res = await col("mcp_tools").update_many(
+        {"server_id": sid, "workspace_id": ws},
+        {"$set": {**upd, "updated_at": now()}},
+    )
+    return {"updated": res.modified_count}
 
 
 @router.patch("/tools/{tid}")

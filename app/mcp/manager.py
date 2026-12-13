@@ -38,7 +38,8 @@ def explain(e: BaseException) -> str:
     for x in _leaves(e):
         if isinstance(x, httpx.HTTPStatusError):
             c = x.response.status_code
-            hint = {401: "Unauthorized - the token/header is missing or wrong.", 403: "Forbidden - the token has no access to this server.",
+            hint = {401: "Unauthorized - token/header missing or invalid (if this server only uses browser OAuth, supply an API key/PAT in Bearer token or Custom Headers).",
+                    403: "Forbidden - the token has no access to this server.",
                     404: "Not found - check the URL path and the transport (Streamable HTTP vs SSE).",
                     405: "Method not allowed - try the other transport (SSE vs Streamable HTTP).",
                     406: "Server rejected the request headers - try the other transport."}.get(c, "")
@@ -70,6 +71,7 @@ def check_stdio(command: str | None, args: list) -> None:
 
 
 def check_http(url: str | None) -> None:
+    url = (url or "").strip()
     if not url:
         raise McpError("Server URL required.")
     host = (urlparse(url).hostname or "").lower()
