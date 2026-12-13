@@ -20,7 +20,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import inch
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from app.api.files import download_url
+from app.api.files import download_url, preview_url
 from app.core.config import get_settings
 from app.database.mongo import col, doc, now
 
@@ -323,6 +323,7 @@ async def execute(ws: str, name: str, args: dict) -> tuple[bool, str]:
             "file_id": fid_doc["_id"],
             "filename": fname,
             "download_url": download_url(fid_doc["_id"]),
+            "preview_url": preview_url(fid_doc["_id"]),
             "instruction": f"Provide this markdown download link to the user: [Download {fname}]({download_url(fid_doc['_id'])})",
         })
 
@@ -339,6 +340,7 @@ async def execute(ws: str, name: str, args: dict) -> tuple[bool, str]:
             "file_id": fid,
             "filename": row["filename"],
             "download_url": download_url(fid),
+            "preview_url": preview_url(fid),
             "instruction": f"Provide this markdown download link to the user: [Download {row['filename']}]({download_url(fid)})",
         })
 

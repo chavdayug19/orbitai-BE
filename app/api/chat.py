@@ -61,6 +61,7 @@ class _ChatJob:
     task: asyncio.Task | None = None
     events: list[str] = field(default_factory=list)
     steps: list[dict] = field(default_factory=list)
+    files: list[dict] = field(default_factory=list)
     subs: set[asyncio.Queue] = field(default_factory=set)
     done: bool = False
     status_text: str = "Thinking…"
@@ -89,6 +90,9 @@ class _ChatJob:
                             s["state"] = "ok" if d.get("ok") else "failed"
                             s["preview"] = d.get("preview")
                             s["ms"] = d.get("ms")
+                elif ev == "chat.file.created":
+                    if d.get("file_id"):
+                        self.files = [f for f in self.files if f.get("file_id") != d["file_id"]] + [d]
             except Exception:  # noqa: BLE001
                 pass
 
@@ -299,7 +303,7 @@ async def chat_stream(body: ChatIn, ws: str = Depends(current_workspace), user: 
             job.emit(sse("chat.error", {"message": err}))
         except asyncio.CancelledError:
             status, err = "error", "stopped by user"
-            await _persist(ws, cid, cfg, body.model, acc, usage, status, err, t0, None, tr.summary())
+            await _persist(ws, cid, cfg, body.model, acc, usage, status, err, t0, None, tr.summary(), job.files)
             job.finish()
             return
         except Exception as e:  # noqa: BLE001
@@ -307,7 +311,7 @@ async def chat_stream(body: ChatIn, ws: str = Depends(current_workspace), user: 
             status, err = "error", f"{type(e).__name__}: {e}"[:200]
             job.emit(sse("chat.error", {"message": err}))
         stats = tr.summary()
-        mid = await _persist(ws, cid, cfg, body.model, acc, usage, status, err, t0, True, stats)
+        mid = await _persist(ws, cid, cfg, body.model, acc, usage, status, err, t0, True, stats, job.files)
         if status == "success":
             job.emit(sse("chat.response.completed", {"message_id": mid, "latency_ms": round((time.perf_counter() - t0) * 1000),
                                                       "usage": usage, "stats": stats}))
@@ -349,11 +353,11 @@ async def approve_tool(body: ApproveIn, ws: str = Depends(current_workspace)):
     return {"ok": True}
 
 
-async def _persist(ws, cid, cfg, model, acc, usage, status, err, t0, _, stats=None):
+async def _persist(ws, cid, cfg, model, acc, usage, status, err, t0, _, stats=None, files=None):
     mid = None
-    if acc:
+    if acc or files:
         m = doc(conversation_id=cid, workspace_id=ws, role="assistant", content="".join(acc), model=model,
-                meta={"partial": status != "success", "stats": stats})
+                meta={"partial": status != "success", "stats": stats, "files": files or []})
         await col("messages").insert_one(m)
         mid = m["_id"]
     await col("ai_usage_logs").insert_one(doc(

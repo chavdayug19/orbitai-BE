@@ -75,7 +75,8 @@ async def list_msgs(cid: str, ws: str = Depends(current_workspace)):
     await _get(ws, cid)
     cur = col("messages").find({"conversation_id": cid, "workspace_id": ws}).sort("created_at", 1)
     return [{"id": m["_id"], "role": m["role"], "content": m["content"], "model": m.get("model"),
-             "stats": (m.get("meta") or {}).get("stats"), "created_at": m["created_at"]} async for m in cur]
+             "stats": (m.get("meta") or {}).get("stats"), "files": (m.get("meta") or {}).get("files") or [],
+             "created_at": m["created_at"]} async for m in cur]
 
 
 @router.post("/{cid}/messages", status_code=201)

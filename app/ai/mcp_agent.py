@@ -157,6 +157,17 @@ async def run(ws: str, msgs: list[dict], cfg: dict, key: str | None, model: str,
                     yield "sse", sse("chat.tool.call", {"id": cid, "tool": fn_name.replace("builtin__", "Files / "), "args": args})
                     ok, result = await doc_tools.execute(ws, fn_name, args)
                     tr.tool_call(fn_name, (time.perf_counter() - t1) * 1000, ok)
+                    if ok and fn_name in ("builtin__create_document", "builtin__edit_document"):
+                        try:
+                            fmeta = json.loads(result)
+                            yield "sse", sse("chat.file.created", {
+                                "file_id": fmeta["file_id"],
+                                "filename": fmeta["filename"],
+                                "download_url": fmeta["download_url"],
+                                "preview_url": fmeta.get("preview_url"),
+                            })
+                        except Exception:  # noqa: BLE001
+                            pass
                     yield "sse", sse("chat.tool.result", {"id": cid, "tool": fn_name.replace("builtin__", "Files / "), "ok": ok, "preview": result[:300],
                                                           "ms": round((time.perf_counter() - t1) * 1000)})
             elif not info:
