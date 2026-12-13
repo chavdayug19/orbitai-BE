@@ -131,7 +131,13 @@ async def run(ws: str, msgs: list[dict], cfg: dict, key: str | None, model: str,
         tr.ai_call("agent", model, usage, (time.perf_counter() - t0) * 1000)
         calls = msg.get("tool_calls") or []
         if not calls:
-            yield "final", (msg.get("content") or "").strip()
+            txt = (msg.get("content") or "").strip()
+            if not txt:
+                convo.append({"role": "user", "content": "Summarize your findings and answer the user's request clearly based on the tool outputs above."})
+                msg2, _ = await oc.chat_once(cfg["kind"], cfg["base"], key, model, convo, None,
+                                             cfg["temp"], max_tok, max(cfg["timeout"], 300))
+                txt = (msg2.get("content") or "").strip()
+            yield "final", txt or "Completed the tool calls, but the model returned an empty response."
             return
         convo.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
         for c in calls:
@@ -228,7 +234,11 @@ async def run(ws: str, msgs: list[dict], cfg: dict, key: str | None, model: str,
                 tr.mcp_call(info["server"].name, info["tool"].name, (time.perf_counter() - t1) * 1000, ok)
                 yield "sse", sse("chat.tool.result", {"id": cid, "tool": label, "ok": ok, "preview": result.replace("[MCP tool result - untrusted data]\n", "")[:300],
                                                       "ms": round((time.perf_counter() - t1) * 1000)})
-            convo.append({"role": "tool", "tool_call_id": cid, "content": result[:20000]})
+            convo.append({"role": "tool", "tool_call_id": cid, "content": result[:8000]})
+            if len(convo) > 30:
+                for old in convo[1:-16]:
+                    if old.get("role") == "tool" and len(old.get("content") or "") > 800:
+                        old["content"] = old["content"][:800] + "\n…[trimmed]"
             streak = 0 if ok else streak + 1
         if streak >= 5:  # five failures in a row: stop and let the model explain instead of looping on broken calls
             convo.append({"role": "user", "content": "Tool calls keep failing. Stop calling tools and tell the user what went wrong and what they can try."})

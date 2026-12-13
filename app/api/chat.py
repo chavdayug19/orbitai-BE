@@ -311,6 +311,8 @@ async def chat_stream(body: ChatIn, ws: str = Depends(current_workspace), user: 
             status, err = "error", f"{type(e).__name__}: {e}"[:200]
             job.emit(sse("chat.error", {"message": err}))
         stats = tr.summary()
+        if status == "error" and not acc and err:
+            acc.append(f"Request failed: {err}")
         mid = await _persist(ws, cid, cfg, body.model, acc, usage, status, err, t0, True, stats, job.files)
         if status == "success":
             job.emit(sse("chat.response.completed", {"message_id": mid, "latency_ms": round((time.perf_counter() - t0) * 1000),
