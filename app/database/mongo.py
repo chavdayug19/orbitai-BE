@@ -63,3 +63,4 @@ async def ensure_indexes() -> None:
     for c in ("ai_providers", "workspace_secrets", "research_reports", "mcp_servers", "mcp_tools",
               "mcp_executions", "ai_usage_logs"):
         await col(c).create_index("workspace_id")
+    await col("mcp_approvals").create_index("expires_at", expireAfterSeconds=0)

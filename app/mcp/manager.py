@@ -91,6 +91,7 @@ class Conn:
 
 
 _conns: dict[str, Conn] = {}
+_connect_locks: dict[str, asyncio.Lock] = {}
 
 
 async def _run(conn: Conn, transport: str, url, command, args, headers, timeout):
@@ -145,24 +146,29 @@ async def diagnose(url: str) -> str:
 
 
 async def connect(sid: str, transport: str, url, command, args, headers, timeout: int) -> ClientSession:
-    await disconnect(sid)
-    conn = Conn(task=None, stop=asyncio.Event())  # type: ignore[arg-type]
-    conn.task = asyncio.create_task(_run(conn, transport, url, command, args, headers, timeout))
-    _conns[sid] = conn
-    try:
-        await asyncio.wait_for(asyncio.shield(conn.ready), timeout + 30 if transport == "stdio" else timeout)
-    except Exception as e:  # noqa: BLE001
+    lock = _connect_locks.setdefault(sid, asyncio.Lock())
+    async with lock:
+        existing = session_for(sid)
+        if existing is not None:
+            return existing
         await disconnect(sid)
-        msg = str(e) or "Connection timed out."
-        if url and transport != "stdio" and ("Cannot reach" in msg or "No route" in msg or "Timed out" in msg):
-            diag = await diagnose(url)
-            msg += " | Diagnosis: " + diag
-            if "errno 65" in diag or "No route to host" in diag:
-                msg += (" | FIX (macOS): System Settings > Privacy & Security > Local Network > turn ON the app that runs the backend "
-                        "(Terminal / iTerm / VS Code), quit that app completely, reopen it and restart the backend.")
-        log.warning("MCP connect failed (%s): %s", url, msg)
-        raise McpError(msg[:700])
-    return conn.session  # type: ignore[return-value]
+        conn = Conn(task=None, stop=asyncio.Event())  # type: ignore[arg-type]
+        conn.task = asyncio.create_task(_run(conn, transport, url, command, args, headers, timeout))
+        _conns[sid] = conn
+        try:
+            await asyncio.wait_for(asyncio.shield(conn.ready), timeout + 30 if transport == "stdio" else timeout)
+        except Exception as e:  # noqa: BLE001
+            await disconnect(sid)
+            msg = str(e) or "Connection timed out."
+            if url and transport != "stdio" and ("Cannot reach" in msg or "No route" in msg or "Timed out" in msg):
+                diag = await diagnose(url)
+                msg += " | Diagnosis: " + diag
+                if "errno 65" in diag or "No route to host" in diag:
+                    msg += (" | FIX (macOS): System Settings > Privacy & Security > Local Network > turn ON the app that runs the backend "
+                            "(Terminal / iTerm / VS Code), quit that app completely, reopen it and restart the backend.")
+            log.warning("MCP connect failed (%s): %s", url, msg)
+            raise McpError(msg[:700])
+        return conn.session  # type: ignore[return-value]
 
 
 async def disconnect(sid: str) -> None:

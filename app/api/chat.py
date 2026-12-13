@@ -224,7 +224,7 @@ class ApproveIn(BaseModel):
 @router.post("/approve")
 async def approve_tool(body: ApproveIn, ws: str = Depends(current_workspace)):
     """User's Approve/Deny click for an MCP tool call that is waiting inside a running chat stream."""
-    if not mcp_agent.resolve(body.approval_id, ws, body.approve):
+    if not await mcp_agent.resolve(body.approval_id, ws, body.approve):
         raise HTTPException(404, "No pending approval (expired or already answered).")
     return {"ok": True}
 

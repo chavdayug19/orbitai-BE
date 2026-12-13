@@ -118,12 +118,15 @@ async def create_server(b: ServerIn, ws: str = Depends(current_workspace)):
 async def patch_server(sid: str, b: ServerPatch, ws: str = Depends(current_workspace)):
     s = await _srv(ws, sid)
     d = b.model_dump(exclude_unset=True)
+    reconnect = any(k in d for k in ("url", "bearer_token", "headers", "enabled", "timeout_s"))
     if "url" in d and s.transport != "stdio":
         _validate(s.transport, d["url"], None, [])
     bearer, hdrs = d.pop("bearer_token", None), d.pop("headers", None)
     if bearer or hdrs is not None:
         d["headers_enc"] = _enc_headers(bearer, hdrs if hdrs is not None else {k: v for k, v in _headers(s).items() if k != "Authorization"})
     await _save(s, **d)
+    if reconnect:
+        await mgr.disconnect(s.id)
     return out(s)
 
 
@@ -236,8 +239,10 @@ async def run_tool(ws: str, tool, args: dict) -> dict:
     if not tool.enabled:
         raise HTTPException(403, "Tool is disabled. Enable it first.")
     s = _ns(await col("mcp_servers").find_one({"_id": tool.server_id, "workspace_id": ws}))
-    if not s or not s.enabled or not mgr.is_connected(s.id):
-        raise HTTPException(409, "Server not connected. Connect it first.")
+    if not s or not s.enabled:
+        raise HTTPException(409, "Server is disabled or not found.")
+    if not mgr.is_connected(s.id):
+        await _connect_and_discover(s)
     _check_args(tool.input_schema, args)
     t0, status, text = time.perf_counter(), "success", ""
     try:

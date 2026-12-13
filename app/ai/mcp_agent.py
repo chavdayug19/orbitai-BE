@@ -8,9 +8,10 @@ import logging
 import re
 import time
 import uuid
+from datetime import timedelta
 
 from app.ai.tracker import Tracker
-from app.database.mongo import col
+from app.database.mongo import col, now
 from app.providers import openai_compat as oc
 
 log = logging.getLogger("syntra.mcp_agent")
@@ -23,12 +24,34 @@ def sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
 
 
-def resolve(approval_id: str, ws: str, approve: bool) -> bool:
-    item = PENDING.get(approval_id)
-    if not item or item[0] != ws or item[1].done():
+async def resolve(approval_id: str, ws: str, approve: bool) -> bool:
+    result = await col("mcp_approvals").update_one(
+        {"_id": approval_id, "workspace_id": ws, "decision": None, "expires_at": {"$gt": now()}},
+        {"$set": {"decision": approve, "decided_at": now()}},
+    )
+    if not result.modified_count:
         return False
-    item[1].set_result(approve)
+    item = PENDING.get(approval_id)
+    if item and item[0] == ws and not item[1].done():
+        item[1].set_result(approve)
     return True
+
+
+async def _wait_for_approval(approval_id: str, ws: str, future: asyncio.Future) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + APPROVAL_TIMEOUT
+    while True:
+        if future.done():
+            return future.result()
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise asyncio.TimeoutError
+        done, _ = await asyncio.wait({future}, timeout=min(1, remaining))
+        if done:
+            return future.result()
+        approval = await col("mcp_approvals").find_one({"_id": approval_id, "workspace_id": ws})
+        if approval and approval.get("decision") is not None:
+            return bool(approval["decision"])
 
 
 async def available_tools(ws: str) -> list[dict]:
@@ -111,15 +134,22 @@ async def run(ws: str, msgs: list[dict], cfg: dict, key: str | None, model: str,
                 if info["tool"].requires_approval:
                     aid = uuid.uuid4().hex
                     fut = asyncio.get_running_loop().create_future()
+                    await col("mcp_approvals").insert_one({
+                        "_id": aid,
+                        "workspace_id": ws,
+                        "decision": None,
+                        "expires_at": now() + timedelta(seconds=APPROVAL_TIMEOUT),
+                    })
                     PENDING[aid] = (ws, fut)
                     yield "sse", sse("chat.tool.approval", {"approval_id": aid, "id": cid, "tool": label, "args": args,
                                                            "description": (info["tool"].description or "")[:300]})
                     try:
-                        allowed = await asyncio.wait_for(fut, APPROVAL_TIMEOUT)
+                        allowed = await _wait_for_approval(aid, ws, fut)
                     except asyncio.TimeoutError:
                         allowed = False
                     finally:
                         PENDING.pop(aid, None)
+                        await col("mcp_approvals").delete_one({"_id": aid, "workspace_id": ws})
                     if not allowed:
                         result = "The user denied this tool call (or it timed out). Do not retry it; answer without it."
                 if allowed:
