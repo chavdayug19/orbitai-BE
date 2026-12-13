@@ -96,14 +96,15 @@ _connect_locks: dict[str, asyncio.Lock] = {}
 
 async def _run(conn: Conn, transport: str, url, command, args, headers, timeout):
     try:
+        hdrs = headers or None
         if transport == "stdio":
             check_stdio(command, args)
             exe = shutil.which(command) or command
             cm = stdio_client(StdioServerParameters(command=exe, args=args, env={**os.environ}))
         elif transport == "sse":
-            check_http(url); cm = sse_client(url, headers=headers, timeout=timeout)
+            check_http(url); cm = sse_client(url, headers=hdrs, timeout=timeout)
         else:
-            check_http(url); cm = streamablehttp_client(url, headers=headers, timeout=timeout)
+            check_http(url); cm = streamablehttp_client(url, headers=hdrs, timeout=timeout)
         async with cm as streams:
             async with ClientSession(streams[0], streams[1]) as session:
                 await asyncio.wait_for(session.initialize(), timeout)
@@ -145,30 +146,46 @@ async def diagnose(url: str) -> str:
     return "; ".join(out)
 
 
+async def _connect_once(sid: str, transport: str, url, command, args, headers, timeout: int) -> ClientSession:
+    await disconnect(sid)
+    conn = Conn(task=None, stop=asyncio.Event())  # type: ignore[arg-type]
+    conn.task = asyncio.create_task(_run(conn, transport, url, command, args, headers, timeout))
+    _conns[sid] = conn
+    try:
+        await asyncio.wait_for(asyncio.shield(conn.ready), timeout + 30 if transport == "stdio" else timeout)
+    except Exception as e:  # noqa: BLE001
+        await disconnect(sid)
+        msg = str(e) or "Connection timed out."
+        if url and transport != "stdio" and ("Cannot reach" in msg or "No route" in msg or "Timed out" in msg):
+            diag = await diagnose(url)
+            msg += " | Diagnosis: " + diag
+            if "errno 65" in diag or "No route to host" in diag:
+                msg += (" | FIX (macOS): System Settings > Privacy & Security > Local Network > turn ON the app that runs the backend "
+                        "(Terminal / iTerm / VS Code), quit that app completely, reopen it and restart the backend.")
+        log.warning("MCP connect failed (%s): %s", url, msg)
+        raise McpError(msg[:700])
+    return conn.session  # type: ignore[return-value]
+
+
 async def connect(sid: str, transport: str, url, command, args, headers, timeout: int) -> ClientSession:
     lock = _connect_locks.setdefault(sid, asyncio.Lock())
     async with lock:
         existing = session_for(sid)
         if existing is not None:
             return existing
-        await disconnect(sid)
-        conn = Conn(task=None, stop=asyncio.Event())  # type: ignore[arg-type]
-        conn.task = asyncio.create_task(_run(conn, transport, url, command, args, headers, timeout))
-        _conns[sid] = conn
-        try:
-            await asyncio.wait_for(asyncio.shield(conn.ready), timeout + 30 if transport == "stdio" else timeout)
-        except Exception as e:  # noqa: BLE001
-            await disconnect(sid)
-            msg = str(e) or "Connection timed out."
-            if url and transport != "stdio" and ("Cannot reach" in msg or "No route" in msg or "Timed out" in msg):
-                diag = await diagnose(url)
-                msg += " | Diagnosis: " + diag
-                if "errno 65" in diag or "No route to host" in diag:
-                    msg += (" | FIX (macOS): System Settings > Privacy & Security > Local Network > turn ON the app that runs the backend "
-                            "(Terminal / iTerm / VS Code), quit that app completely, reopen it and restart the backend.")
-            log.warning("MCP connect failed (%s): %s", url, msg)
-            raise McpError(msg[:700])
-        return conn.session  # type: ignore[return-value]
+        if transport == "auto":
+            try:
+                return await _connect_once(sid, "streamable_http", url, command, args, headers, timeout)
+            except McpError as first_err:
+                # Auth errors (401/403) won't be fixed by switching transport; fail fast.
+                if "HTTP 401" in str(first_err) or "HTTP 403" in str(first_err):
+                    raise
+                log.info("MCP auto-transport retrying %s with SSE after Streamable HTTP error: %s", url, first_err)
+                try:
+                    return await _connect_once(sid, "sse", url, command, args, headers, timeout)
+                except McpError as second_err:
+                    raise McpError(f"Streamable HTTP: {first_err} | SSE: {second_err}"[:700]) from second_err
+        return await _connect_once(sid, transport, url, command, args, headers, timeout)
 
 
 async def disconnect(sid: str) -> None:

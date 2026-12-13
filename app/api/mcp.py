@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api/mcp", tags=["mcp"])
 class ServerIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     description: str | None = None
-    transport: str = Field(pattern="^(streamable_http|sse|stdio)$")
+    transport: str = Field(pattern="^(auto|streamable_http|sse|stdio)$")
     url: str | None = None
     command: str | None = None
     args: list[str] = []
@@ -31,6 +31,7 @@ class ServerPatch(BaseModel):
     name: str | None = None
     description: str | None = None
     url: str | None = None
+    transport: str | None = Field(None, pattern="^(auto|streamable_http|sse)$")
     bearer_token: str | None = None
     headers: dict[str, str] | None = None
     timeout_s: int | None = Field(None, ge=5, le=300)
@@ -58,18 +59,19 @@ def _headers(s) -> dict:
 
 
 def _enc_headers(bearer, headers) -> str | None:
-    h = dict(headers or {})
-    if bearer:
-        h["Authorization"] = f"Bearer {bearer}"
+    h = {str(k).strip(): str(v).strip() for k, v in (headers or {}).items() if str(k).strip() and str(v).strip()}
+    if bearer and str(bearer).strip():
+        h["Authorization"] = f"Bearer {str(bearer).strip()}"
     return encrypt_secret(json.dumps(h)) if h else None
 
 
 def out(s, tools: int = 0, enabled_tools: int = 0) -> dict:
+    hdrs = _headers(s) if getattr(s, "headers_enc", None) else {}
     return {"id": s.id, "name": s.name, "description": s.description, "transport": s.transport, "url": s.url,
             "command": s.command, "args": s.args, "enabled": s.enabled, "timeout_s": s.timeout_s,
             "status": "connected" if mgr.is_connected(s.id) else ("failed" if s.last_error else "disconnected"),
             "last_error": s.last_error, "last_connected_at": s.last_connected_at, "mode_only": s.mode_only,
-            "has_auth": bool(s.headers_enc), "tools": tools, "enabled_tools": enabled_tools}
+            "has_auth": bool(hdrs), "header_keys": sorted(hdrs.keys()), "tools": tools, "enabled_tools": enabled_tools}
 
 
 async def _srv(ws, sid):
@@ -118,12 +120,18 @@ async def create_server(b: ServerIn, ws: str = Depends(current_workspace)):
 async def patch_server(sid: str, b: ServerPatch, ws: str = Depends(current_workspace)):
     s = await _srv(ws, sid)
     d = b.model_dump(exclude_unset=True)
-    reconnect = any(k in d for k in ("url", "bearer_token", "headers", "enabled", "timeout_s"))
+    reconnect = any(k in d for k in ("url", "transport", "bearer_token", "headers", "enabled", "timeout_s"))
+    if "transport" in d and s.transport == "stdio":
+        raise HTTPException(422, "Cannot change transport of a stdio server.")
     if "url" in d and s.transport != "stdio":
-        _validate(s.transport, d["url"], None, [])
+        _validate(d.get("transport", s.transport), d["url"], None, [])
     bearer, hdrs = d.pop("bearer_token", None), d.pop("headers", None)
-    if bearer or hdrs is not None:
-        d["headers_enc"] = _enc_headers(bearer, hdrs if hdrs is not None else {k: v for k, v in _headers(s).items() if k != "Authorization"})
+    if bearer is not None or hdrs is not None:
+        base_hdrs = hdrs if hdrs is not None else {k: v for k, v in _headers(s).items() if k != "Authorization"}
+        existing_auth = _headers(s).get("Authorization") if bearer is None else None
+        if existing_auth and "Authorization" not in base_hdrs:
+            base_hdrs["Authorization"] = existing_auth
+        d["headers_enc"] = _enc_headers(bearer, base_hdrs)
     await _save(s, **d)
     if reconnect:
         await mgr.disconnect(s.id)

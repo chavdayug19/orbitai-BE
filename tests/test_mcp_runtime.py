@@ -98,3 +98,48 @@ async def test_approval_is_shared_through_database_between_processes(monkeypatch
 
     assert await waiting is True
     assert await mcp_agent.resolve("approval-1", "workspace-1", False) is False
+
+
+@pytest.mark.asyncio
+async def test_auto_transport_falls_back_to_sse_and_fails_fast_on_auth(monkeypatch):
+    from app.mcp import manager as mgr
+
+    calls = []
+
+    async def fake_connect_once(sid, transport, url, command, args, headers, timeout):
+        calls.append(transport)
+        if transport == "streamable_http":
+            raise mgr.McpError("HTTP 405. Method not allowed")
+        return "sse-session"
+
+    monkeypatch.setattr(mgr, "_connect_once", fake_connect_once)
+    monkeypatch.setattr(mgr, "session_for", lambda _: None)
+
+    session = await mgr.connect("srv-auto", "auto", "https://mcp.example/sse", None, [], {}, 10)
+    assert session == "sse-session"
+    assert calls == ["streamable_http", "sse"]
+
+    calls.clear()
+
+    async def fake_auth_fail(sid, transport, url, command, args, headers, timeout):
+        calls.append(transport)
+        raise mgr.McpError("HTTP 401. Unauthorized")
+
+    monkeypatch.setattr(mgr, "_connect_once", fake_auth_fail)
+    with pytest.raises(mgr.McpError, match="HTTP 401"):
+        await mgr.connect("srv-auth", "auto", "https://mcp.example/mcp", None, [], {}, 10)
+    assert calls == ["streamable_http"]
+
+
+def test_enc_headers_and_out_hides_secret_values():
+    enc = mcp._enc_headers("tok_secret", {"X-API-Key": "key_secret", " ": "ignored"})
+    srv = SimpleNamespace(
+        id="s1", name="Remote", description=None, transport="auto", url="https://mcp.example/mcp",
+        command=None, args=[], enabled=True, timeout_s=60, last_error=None, last_connected_at=None,
+        mode_only=False, headers_enc=enc,
+    )
+    res = mcp.out(srv, tools=3, enabled_tools=1)
+    assert res["has_auth"] is True
+    assert res["header_keys"] == ["Authorization", "X-API-Key"]
+    assert "tok_secret" not in str(res)
+    assert "key_secret" not in str(res)
