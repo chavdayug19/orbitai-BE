@@ -60,7 +60,6 @@ async def available_tools(ws: str) -> list[dict]:
     servers = {
         s["_id"]: s
         async for s in col("mcp_servers").find({"workspace_id": ws, "enabled": True})
-        if not s.get("mode_only")
     }
     out, used = [], set()
     async for t in col("mcp_tools").find({"workspace_id": ws, "enabled": True}):
