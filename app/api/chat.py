@@ -60,6 +60,7 @@ class _ChatJob:
     workspace_id: str
     task: asyncio.Task | None = None
     events: list[str] = field(default_factory=list)
+    steps: list[dict] = field(default_factory=list)
     subs: set[asyncio.Queue] = field(default_factory=set)
     done: bool = False
     status_text: str = "Thinking…"
@@ -68,6 +69,28 @@ class _ChatJob:
         self.events.append(chunk)
         for q in list(self.subs):
             q.put_nowait(chunk)
+        if chunk.startswith("event: "):
+            try:
+                lines = chunk.strip().splitlines()
+                ev = lines[0][7:].strip()
+                d = json.loads(lines[1][6:]) if len(lines) > 1 and lines[1].startswith("data: ") else {}
+                if ev == "chat.tool.call":
+                    self.status_text = f"Running {d.get('tool', 'tool')}…"
+                    self.steps.append({"id": d.get("id"), "tool": d.get("tool"), "args": d.get("args"),
+                                       "state": "running", "t0": int(time.time() * 1000)})
+                elif ev == "chat.tool.approval":
+                    self.status_text = f"Waiting approval: {d.get('tool', 'tool')}"
+                    for s in self.steps:
+                        if s["id"] == d.get("id"):
+                            s["state"] = "waiting"
+                elif ev == "chat.tool.result":
+                    for s in self.steps:
+                        if s["id"] == d.get("id"):
+                            s["state"] = "ok" if d.get("ok") else "failed"
+                            s["preview"] = d.get("preview")
+                            s["ms"] = d.get("ms")
+            except Exception:  # noqa: BLE001
+                pass
 
     def finish(self) -> None:
         self.done = True
@@ -98,8 +121,8 @@ async def list_jobs(ws: str = Depends(current_workspace)):
 async def get_job(cid: str, ws: str = Depends(current_workspace)):
     j = _JOBS.get(cid)
     if not j or j.workspace_id != ws:
-        return {"running": False, "status": ""}
-    return {"running": not j.done, "status": j.status_text}
+        return {"running": False, "status": "", "steps": []}
+    return {"running": not j.done, "status": j.status_text, "steps": j.steps}
 
 
 @router.post("/jobs/{cid}/stop")
