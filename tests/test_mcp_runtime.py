@@ -143,3 +143,46 @@ def test_enc_headers_and_out_hides_secret_values():
     assert res["header_keys"] == ["Authorization", "X-API-Key"]
     assert "tok_secret" not in str(res)
     assert "key_secret" not in str(res)
+
+
+@pytest.mark.asyncio
+async def test_doc_tools_create_and_edit_all_formats(tmp_path, monkeypatch):
+    import json
+    from app.ai import doc_tools
+
+    monkeypatch.setattr(doc_tools, "_ws_dir", lambda _: tmp_path)
+    stored = {}
+
+    class MemFiles:
+        async def insert_one(self, row):
+            stored[row["_id"]] = row
+
+        async def find_one(self, query, projection=None):
+            return stored.get(query.get("_id"))
+
+        async def update_one(self, query, update):
+            if query.get("_id") in stored:
+                stored[query["_id"]].update(update["$set"])
+
+    monkeypatch.setattr(doc_tools, "col", lambda _: MemFiles())
+
+    for fname in ("report.docx", "budget.xlsx", "brief.pdf", "deck.pptx", "notes.md"):
+        ok, out_str = await doc_tools.execute("ws-1", "builtin__create_document", {
+            "filename": fname,
+            "title": "Test Title",
+            "sections": [{"heading": "Overview", "text": "Hello", "bullets": ["Item 1"], "table": [["Col1", "Col2"], ["A", "1"]]}],
+            "sheets": [{"name": "Data", "rows": [["Item", "Cost"], ["Server", 10]]}],
+            "style": {"accent_color": "#0E7490"},
+        })
+        assert ok is True
+        payload = json.loads(out_str)
+        assert payload["download_url"].startswith("/dl/files/")
+        assert (tmp_path / f"{payload['file_id']}_{fname}").stat().st_size > 0
+
+        if fname == "report.docx":
+            ok2, _ = await doc_tools.execute("ws-1", "builtin__edit_document", {
+                "file_id": payload["file_id"],
+                "mode": "append",
+                "sections": [{"heading": "Added Section", "text": "Appended text"}],
+            })
+            assert ok2 is True

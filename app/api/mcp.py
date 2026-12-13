@@ -293,7 +293,7 @@ def _check_args(schema: dict, args: dict) -> None:
             raise HTTPException(422, f"Argument '{k}' must be {ty}.")
 
 
-CALL_TIMEOUT = 240  # seconds allowed for one tool call
+CALL_TIMEOUT = 900  # seconds allowed for one long-running tool call
 
 
 async def run_tool(ws: str, tool, args: dict) -> dict:

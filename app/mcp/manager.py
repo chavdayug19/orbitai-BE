@@ -101,7 +101,13 @@ async def _run(conn: Conn, transport: str, url, command, args, headers, timeout)
         hdrs = headers or None
         if transport == "stdio":
             check_stdio(command, args)
-            exe = shutil.which(command) or command
+            exe = shutil.which(command)
+            if not exe:
+                raise McpError(
+                    f"'{command}' is not installed on this server. "
+                    "Deploy with the Docker runtime (backend/Dockerfile includes Node.js + @playwright/mcp + Chromium), "
+                    "or use Orbit's built-in Browse mode."
+                )
             cm = stdio_client(StdioServerParameters(command=exe, args=args, env={**os.environ}))
         elif transport == "sse":
             check_http(url); cm = sse_client(url, headers=hdrs, timeout=timeout)
